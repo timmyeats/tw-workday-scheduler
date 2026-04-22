@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>重啟排程工具</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif;
+      background: #f0f4f8;
+      color: #2d3748;
+      padding: 16px;
+      font-size: 14px;
+      min-width: 320px;
+    }
+
+    h1 {
+      font-size: 15px;
+      font-weight: 700;
+      color: #1a202c;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.07);
+    }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: #a0aec0;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 8px;
+    }
+
+    /* Current time */
+    .time-display {
+      font-size: 22px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: #1a202c;
+      letter-spacing: -0.5px;
+    }
+
+    /* Status badge */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      margin-top: 8px;
+    }
+    .status-ok  { background: #c6f6d5; color: #22543d; }
+    .status-off { background: #fed7d7; color: #742a2a; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot-ok  { background: #38a169; }
+    .dot-off { background: #e53e3e; }
+
+    /* Restart time */
+    .restart-time {
+      font-size: 26px;
+      font-weight: 800;
+      color: #2b6cb0;
+      letter-spacing: -0.5px;
+      margin: 6px 0 4px;
+    }
+    .restart-note {
+      font-size: 11px;
+      color: #a0aec0;
+      margin-bottom: 10px;
+    }
+
+    /* Copy button */
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #ebf8ff;
+      color: #2b6cb0;
+      border: 1px solid #bee3f8;
+      border-radius: 6px;
+      padding: 5px 12px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+      user-select: none;
+    }
+    .copy-btn:hover { background: #bee3f8; }
+    .copy-btn.copied {
+      background: #c6f6d5;
+      color: #22543d;
+      border-color: #9ae6b4;
+    }
+
+    /* Week list */
+    .week-list { list-style: none; }
+    .week-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 0;
+      border-bottom: 1px solid #edf2f7;
+    }
+    .week-item:last-child { border-bottom: none; }
+    .week-date-label { font-weight: 600; font-size: 14px; }
+    .week-day-label { font-size: 11px; color: #a0aec0; margin-top: 2px; }
+
+    /* States */
+    .loading { color: #a0aec0; font-style: italic; font-size: 13px; }
+    .error-msg { color: #e53e3e; font-size: 13px; }
+
+    /* Footer */
+    .footer {
+      text-align: center;
+      font-size: 10px;
+      color: #cbd5e0;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>🛠️ 重啟排程工具</h1>
+
+  <!-- Card 1: Current Time -->
+  <div class="card">
+    <div class="card-title">目前時間（台灣 UTC+8）</div>
+    <div class="time-display" id="currentTime">載入中...</div>
+    <div id="statusBadge"></div>
+  </div>
+
+  <!-- Card 2: Recommended Restart Time -->
+  <div class="card">
+    <div class="card-title">建議重啟時間</div>
+    <div id="restartSection"><span class="loading">計算中...</span></div>
+  </div>
+
+  <!-- Card 3: Next Week Working Days -->
+  <div class="card">
+    <div class="card-title">下週工作日</div>
+    <ul class="week-list" id="weekList">
+      <li class="loading">載入中...</li>
+    </ul>
+  </div>
+
+  <div class="footer">資料來源：TaiwanCalendar（ruyut）｜工作時間 08:00–18:00</div>
+
+  <script>
+    const WEEK_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
+    const WORK_START_H = 8;
+    const WORK_END_H = 18;
+    const CALENDAR_BASE = 'https://cdn.jsdelivr.net/gh/ruyut/TaiwanCalendar/data';
+    const calendarCache = {};
+
+    /* ---------- Utilities ---------- */
+
+    function getTWNow() {
+      // Use Intl to reliably get Asia/Taipei local time
+      return new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
+    }
+
+    function toDateKey(date) {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const d = String(date.getDate()).padStart(2, '0');
+      return `${y}${m}${d}`;
+    }
+
+    function toDisplayDate(date) {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const d = String(date.getDate()).padStart(2, '0');
+      return `${y}/${m}/${d}`;
+    }
+
+    function toCopyText(date) {
+      return `${toDisplayDate(date)} 08:00`;
+    }
+
+    /* ---------- Calendar API ---------- */
+
+    async function fetchCalendar(year) {
+      if (calendarCache[year]) return calendarCache[year];
+      const res = await fetch(`${CALENDAR_BASE}/${year}.json`);
+      if (!res.ok) throw new Error(`Cannot fetch ${year} calendar`);
+      const data = await res.json();
+      // Build a lookup map for O(1) access
+      const map = {};
+      data.forEach(entry => { map[entry.date] = entry; });
+      calendarCache[year] = map;
+      return map;
+    }
+
+    async function isWorkingDay(date) {
+      const key = toDateKey(date);
+      const year = date.getFullYear();
+      try {
+        const map = await fetchCalendar(year);
+        const entry = map[key];
+        if (!entry) {
+          // Date not in calendar → fallback: weekday = working day
+          const dow = date.getDay();
+          return dow !== 0 && dow !== 6;
+        }
+        return !entry.isHoliday;
+      } catch (e) {
+        // Year data unavailable → fallback to weekday check
+        const dow = date.getDay();
+        return dow !== 0 && dow !== 6;
+      }
+    }
+
+    function isWorkingHour(twDate) {
+      const h = twDate.getHours();
+      return h >= WORK_START_H && h < WORK_END_H;
+    }
+
+    /* ---------- Working Day Finder ---------- */
+
+    async function findNextWorkingDay(fromDate) {
+      const d = new Date(fromDate);
+      d.setHours(0, 0, 0, 0);
+      for (let i = 0; i < 60; i++) {
+        if (await isWorkingDay(d)) return new Date(d);
+        d.setDate(d.getDate() + 1);
+      }
+      return null;
+    }
+
+    async function getNextWeekWorkingDays(twNow) {
+      // Next Monday
+      const dow = twNow.getDay();
+      const daysToNextMon = dow === 0 ? 1 : 8 - dow;
+      const nextMon = new Date(twNow);
+      nextMon.setDate(twNow.getDate() + daysToNextMon);
+      nextMon.setHours(0, 0, 0, 0);
+
+      const result = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(nextMon);
+        d.setDate(nextMon.getDate() + i);
+        if (await isWorkingDay(d)) result.push(new Date(d));
+      }
+      return result;
+    }
+
+    /* ---------- UI Helpers ---------- */
+
+    function makeCopyBtn(copyText) {
+      const btn = document.createElement('button');
+      btn.className = 'copy-btn';
+      btn.innerHTML = '📋&nbsp;複製';
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(copyText).then(() => {
+          btn.classList.add('copied');
+          btn.textContent = '✓ 已複製';
+          setTimeout(() => {
+            btn.classList.remove('copied');
+            btn.innerHTML = '📋&nbsp;複製';
+          }, 2000);
+        }).catch(() => {
+          // Fallback for older browsers / non-secure context
+          const ta = document.createElement('textarea');
+          ta.value = copyText;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          btn.classList.add('copied');
+          btn.textContent = '✓ 已複製';
+          setTimeout(() => {
+            btn.classList.remove('copied');
+            btn.innerHTML = '📋&nbsp;複製';
+          }, 2000);
+        });
+      });
+      return btn;
+    }
+
+    /* ---------- Main ---------- */
+
+    async function init() {
+      const twNow = getTWNow();
+
+      // Live clock
+      function tick() {
+        const now = getTWNow();
+        const h  = String(now.getHours()).padStart(2, '0');
+        const mi = String(now.getMinutes()).padStart(2, '0');
+        const s  = String(now.getSeconds()).padStart(2, '0');
+        document.getElementById('currentTime').textContent =
+          `${toDisplayDate(now)} ${h}:${mi}:${s}（週${WEEK_NAMES[now.getDay()]}）`;
+      }
+      tick();
+      setInterval(tick, 1000);
+
+      // Pre-fetch current year only
+      const year = twNow.getFullYear();
+      try {
+        await fetchCalendar(year);
+      } catch (e) {
+        document.getElementById('statusBadge').innerHTML =
+          '<span class="error-msg">⚠️ 無法載入假日資料，請檢查網路</span>';
+        document.getElementById('restartSection').innerHTML =
+          '<span class="error-msg">無法計算</span>';
+        document.getElementById('weekList').innerHTML =
+          '<li class="error-msg">無法載入</li>';
+        return;
+      }
+
+      /* ---- Status Badge ---- */
+      const wd = await isWorkingDay(twNow);
+      const wh = isWorkingHour(twNow);
+      const isNowWorkingTime = wd && wh;
+
+      const badge = document.getElementById('statusBadge');
+      if (isNowWorkingTime) {
+        badge.innerHTML =
+          '<span class="status-badge status-ok">' +
+          '<span class="dot dot-ok"></span>現在是工作時間，可立即安排重啟</span>';
+      } else {
+        let reason = '';
+        if (!wd) {
+          reason = '今天為非工作日（假日／週末）';
+        } else if (twNow.getHours() < WORK_START_H) {
+          reason = `尚未到工作時間（08:00 前）`;
+        } else {
+          reason = `已超過工作時間（${WORK_END_H}:00 後）`;
+        }
+        badge.innerHTML =
+          `<span class="status-badge status-off">` +
+          `<span class="dot dot-off"></span>${reason}</span>`;
+      }
+
+      /* ---- Recommended Restart Time ---- */
+      const restartSection = document.getElementById('restartSection');
+      restartSection.innerHTML = '';
+
+      if (isNowWorkingTime) {
+        const h  = String(twNow.getHours()).padStart(2, '0');
+        const mi = String(twNow.getMinutes()).padStart(2, '0');
+        const nowStr = `${toDisplayDate(twNow)} ${h}:${mi}`;
+
+        const timeDiv = document.createElement('div');
+        timeDiv.className = 'restart-time';
+        timeDiv.textContent = nowStr;
+        const note = document.createElement('div');
+        note.className = 'restart-note';
+        note.textContent = '現在即可執行重啟';
+        restartSection.append(timeDiv, note, makeCopyBtn(nowStr));
+      } else {
+        // Find next working day start
+        let searchFrom = new Date(twNow);
+        if (wd && twNow.getHours() < WORK_START_H) {
+          // Today is working day but before 08:00 → today at 08:00
+          searchFrom.setHours(0, 0, 0, 0);
+        } else {
+          // Past work hours or non-working day → start from tomorrow
+          searchFrom.setDate(twNow.getDate() + 1);
+          searchFrom.setHours(0, 0, 0, 0);
+        }
+
+        const nextDay = await findNextWorkingDay(searchFrom);
+        if (nextDay) {
+          const copyText = toCopyText(nextDay);
+          const timeDiv = document.createElement('div');
+          timeDiv.className = 'restart-time';
+          timeDiv.textContent = copyText;
+          const note = document.createElement('div');
+          note.className = 'restart-note';
+          note.textContent = `下一個工作日 08:00（週${WEEK_NAMES[nextDay.getDay()]}）`;
+          restartSection.append(timeDiv, note, makeCopyBtn(copyText));
+        } else {
+          restartSection.innerHTML = '<span class="error-msg">找不到下個工作日</span>';
+        }
+      }
+
+      /* ---- Next Week Working Days ---- */
+      const weekList = document.getElementById('weekList');
+      weekList.innerHTML = '';
+
+      const nextWeekDays = await getNextWeekWorkingDays(twNow);
+      if (nextWeekDays.length === 0) {
+        weekList.innerHTML = '<li class="error-msg">下週無工作日資料</li>';
+        return;
+      }
+
+      nextWeekDays.forEach(d => {
+        const copyText = toCopyText(d);
+        const li = document.createElement('li');
+        li.className = 'week-item';
+
+        const info = document.createElement('div');
+        const dateEl = document.createElement('div');
+        dateEl.className = 'week-date-label';
+        dateEl.textContent = toDisplayDate(d);
+        const dayEl = document.createElement('div');
+        dayEl.className = 'week-day-label';
+        dayEl.textContent = `週${WEEK_NAMES[d.getDay()]} · 08:00`;
+        info.append(dateEl, dayEl);
+
+        li.append(info, makeCopyBtn(copyText));
+        weekList.appendChild(li);
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>
